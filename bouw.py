@@ -1,8 +1,9 @@
 """Bouwt de slaapgrafiek (PNG) en de interactieve pagina (HTML) uit Google Health sleep-data.
 
-Gebruik:  python3 bouw.py <map-met-p*.json-of-data.json> [uitvoermap]
-Leest alle p*.json (ruwe antwoorden van google_health_list_data_points, data_type sleep)
-of één data.json, en schrijft slaapgrafiek.png en slaap-<datum>.html.
+Gebruik:  python3 bouw.py <map-met-json> [uitvoermap]
+Leest alle *.json in de map: ruwe antwoorden van google_health_list_data_points (data_type sleep)
+of een compacte lijst nachten (zie compact_naar_ruw), en schrijft slaapgrafiek.png en
+slaap-<datum>.html.
 """
 import glob, json, os, sys
 from datetime import datetime, timedelta
@@ -17,16 +18,51 @@ LANES = [("Wakker", "AWAKE", "#F472B6"), ("Onrustig", "RESTLESS", "#FBBF24"),
          ("REM", "REM", "#BAE6FD"), ("Licht", "LIGHT", "#93C5FD"), ("Diep", "DEEP", "#9F7AEA")]
 
 
+def compact_naar_ruw(n):
+    """Zet een compacte nacht om naar de structuur van de Google Health API.
+
+    Compact formaat (zo schrijft de ochtendrun het weg):
+    {"start": "2026-11-27T23:05:00Z", "end": "2026-11-28T07:08:00Z", "offset": 3600,
+     "asleep": 468, "awake": 15,
+     "stages": [["AWAKE", "2026-11-27T23:05:00Z", "2026-11-27T23:13:00Z"], ...],
+     "short": [["2026-11-27T23:53:00Z", "2026-11-27T23:56:00Z"], ...]}
+    """
+    off = f"{int(n.get('offset', 3600))}s"
+    return {"sleep": {
+        "interval": {"startTime": n["start"], "endTime": n["end"], "startUtcOffset": off, "endUtcOffset": off},
+        "stages": [{"type": s[0], "startTime": s[1], "endTime": s[2]} for s in n.get("stages", [])],
+        "shortAwakenings": [{"startTime": s[0], "endTime": s[1]} for s in n.get("short", [])],
+        "summary": {"minutesAsleep": str(n.get("asleep", "")), "minutesAwake": str(n.get("awake", ""))},
+        "metadata": {"mainSleep": True},
+    }}
+
+
+def lees_json(f):
+    tekst = open(f, encoding="utf-8").read().strip()
+    if tekst.startswith("```"):
+        tekst = tekst.strip("`").split("\n", 1)[-1]
+    begin = min([i for i in (tekst.find("{"), tekst.find("[")) if i >= 0] or [0])
+    return json.loads(tekst[begin:])
+
+
 def laad(map_in):
     pts = []
-    bestanden = sorted(glob.glob(os.path.join(map_in, "p*.json"))) or [os.path.join(map_in, "data.json")]
+    bestanden = sorted(glob.glob(os.path.join(map_in, "*.json")))
     for f in bestanden:
-        d = json.load(open(f))
+        try:
+            d = lees_json(f)
+        except Exception as e:
+            print(f"OVERGESLAGEN {os.path.basename(f)}: geen geldige JSON ({e})")
+            continue
+        if isinstance(d, dict) and "nachten" in d:
+            d = d["nachten"]
         if isinstance(d, dict):
             d = d.get("data", d)
             pts += d.get("dataPoints", [])
         elif isinstance(d, list):
-            pts += d
+            for x in d:
+                compact = isinstance(x, dict) and isinstance((x.get("stages") or [None])[0], list)
+                pts.append(compact_naar_ruw(x) if compact else x)
     gezien, uniek = set(), []
     for p in pts:
         s = p.get("sleep", p)
